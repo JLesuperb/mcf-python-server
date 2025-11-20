@@ -58,6 +58,13 @@ async def mcf_status(request: Request):
         raise HTTPException(status_code=500, detail=f"MCF Error: {ok}")
     return result
 
+@app.get("/mc/status/server")
+async def server_status(request: Request):
+    mcf: MCFDevice = request.app.state.mcf
+    result, ok = mcf.get_server_status()
+    if ok != "OK":
+        raise HTTPException(status_code=500, detail=f"MCF error: {ok}")
+    return result
 
 if __name__ == '__main__':
     uvicorn.run('main:app', host='0.0.0.0', port=8089)

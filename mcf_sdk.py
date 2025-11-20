@@ -170,7 +170,10 @@ class MCFDevice:
             "STA": parts[3]
         }
         if len(parts) > 4:
-            result["ER"] = parts[4]
+            error = parts[4]
+            # Clean BRK (0x04), AMB (0x05), NULL, etc.
+            error = error.replace("\x04", "").replace("\x05", "").strip()
+            result["ER"] = error
 
         return result, "OK"
 
