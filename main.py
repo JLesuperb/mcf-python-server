@@ -66,5 +66,13 @@ async def server_status(request: Request):
         raise HTTPException(status_code=500, detail=f"MCF error: {ok}")
     return result
 
+@app.get("/mc/taxpayer")
+async def taxpayer_full_info(request: Request):
+    mcf: MCFDevice = request.app.state.mcf
+    result, ok = mcf.get_full_taxpayer_info()
+    if ok != "OK":
+        raise HTTPException(status_code=500, detail=f"MCF error: {ok}")
+    return result
+
 if __name__ == '__main__':
     uvicorn.run('main:app', host='0.0.0.0', port=8089)

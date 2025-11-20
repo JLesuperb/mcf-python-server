@@ -178,6 +178,33 @@ class MCFDevice:
         return result, "OK"
 
     # -------------------------------------------
+    # 2Bh — Full Taxpayer Information
+    # -------------------------------------------
+    def get_full_taxpayer_info(self):
+        """
+        Returns all taxpayer fields at once:
+        - I0: Name
+        - I1: Address
+        - I2: City
+        - I3: Phone
+        - I4: Email
+        """
+        fields = {}
+        for key in ("I0", "I1", "I2", "I3", "I4"):
+            frame = self.send_command(0x2B, data=key.encode("utf-8"))
+            text = self.extract_data(frame)
+            value = text.replace("\x04", "").replace("\x05", "").strip()
+            fields[key] = value
+
+        return {
+            "name": fields["I0"],
+            "address": fields["I1"],
+            "city": fields["I2"],
+            "phone": fields["I3"],
+            "email": fields["I4"]
+        }, "OK"
+
+    # -------------------------------------------
     # Shutdown
     # -------------------------------------------
     def close(self):
