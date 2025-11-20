@@ -2,27 +2,44 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
+from serial import SerialException
 
 from mcf_sdk import MCFDevice
 
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # -------------------------
-    # STARTUP
-    # -------------------------
-    print("Initializing MCF...")
-    mcf = MCFDevice(port="COM9")
-    _app.state.mcf = mcf
-    print("MCF initialized.")
+    """
+    Initializes the MCF device at startup and closes it gracefully at shutdown.
+    """
+    print("Initializing MCF device...")
 
-    yield  # <-- server is running
+    try:
+        mcf = MCFDevice(port="COM9")
+        _app.state.mcf = mcf
+        print("MCF initialized successfully.")
 
-    # -------------------------
-    # SHUTDOWN
-    # -------------------------
-    if mcf.port.is_open:
-        mcf.port.close()
-        print("MCF serial port closed.")
+    except SerialException as se:
+        print("Serial communication error:", se)
+        raise
+
+    except OSError as oe:
+        print("OS error while opening serial port:", oe)
+        raise
+
+    except ValueError as ve:
+        print("Configuration error:", ve)
+        raise
+
+    yield  # ------ app is running ------
+
+    # Shutdown: close serial port cleanly
+    mcf = _app.state.mcf
+    try:
+        mcf.close()
+        print("MCF serial port closed cleanly.")
+    except SerialException as se:
+        print("Error while closing MCF serial port:", se)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -44,4 +61,3 @@ async def mcf_status(request: Request):
 
 if __name__ == '__main__':
     uvicorn.run('main:app', host='0.0.0.0', port=8089)
-

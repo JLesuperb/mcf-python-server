@@ -3,111 +3,180 @@ import time
 
 SOH = 0x01
 ETX = 0x03
-AMB = 0x05  # For commands
-CMD_C1 = 0xC1  # C1h
+AMB = 0x05
+BRK = 0x04
 
-# ------------------------------------------------------------
-# MCF Serial Driver
-# ------------------------------------------------------------
+
 class MCFDevice:
     def __init__(self, port="COM9", baudrate=115200, timeout=1):
-        self.port = serial.Serial(port, baudrate=baudrate, timeout=timeout)
+        self.ser = serial.Serial(port, baudrate, timeout=timeout)
         self.seq = 0x20
 
+    # -------------------------------------------
+    # Sequence number (20h–FFh)
+    # -------------------------------------------
     def next_seq(self):
         self.seq += 1
         if self.seq > 0xFE:
             self.seq = 0x20
         return self.seq
 
-    def compute_bcc(self, payload):
-        total = sum(payload)
-        hex_value = f"{total:04X}"
-        return bytes([ord(c) for c in hex_value])
-
-    def build_frame(self, cmd_hex, data_str=""):
+    # -------------------------------------------
+    # Build command frame (VALIDATED)
+    # -------------------------------------------
+    def build_command(self, cmd, data=b""):
         seq = self.next_seq()
 
-        cmd = bytes([cmd_hex])
-        data = data_str.encode("utf-8")
-
-        # LEN counts itself + SEQ + CMD + DATA + AMB
+        # LEN counts: LEN + SEQ + CMD + DATA + AMB
         count = 1 + 1 + 1 + len(data) + 1
-        LEN = count + 0x20
+        len_byte = (count + 0x20) & 0xFF
 
-        payload = bytes([LEN, seq]) + cmd + data + bytes([AMB])
-        bcc = self.compute_bcc(payload)
+        frame = bytearray()
+        frame.append(SOH)
+        frame.append(len_byte)
+        frame.append(seq)
+        frame.append(cmd)
+        frame.extend(data)
+        frame.append(AMB)
 
-        frame = bytes([SOH]) + payload + bcc + bytes([ETX])
-        return frame
+        # BCC = SUM(LEN..AMB)
+        checksum_area = frame[1:]
+        checksum = sum(checksum_area) & 0xFFFF
 
-    def read_response(self):
-        first = self.port.read(1)
-        if not first:
-            return None, "TIMEOUT"
-        if first == b'\x15':
-            return None, "NAK"
-        if first == b'\x16':
-            return None, "SYN"
-        if first != b'\x01':
-            return None, "INVALID_START"
+        # Convert to ASCII HEX ("010C")
+        bcc_hex = f"{checksum:04X}"
+        for c in bcc_hex:
+            frame.append(ord(c))
 
-        LEN = self.port.read(1)
-        if not LEN:
-            return None, "TIMEOUT"
+        frame.append(ETX)
+        return bytes(frame)
 
-        lvalue = LEN[0] - 0x20
-        payload = self.port.read(lvalue)
-        if len(payload) != lvalue:
-            return None, "INCOMPLETE"
+    # -------------------------------------------
+    # Send command + receive full frame
+    # -------------------------------------------
+    def send_command(self, cmd, data=b"", retries=3):
+        packet = self.build_command(cmd, data)
+        print("FRAME SENT:", packet.hex(" ").upper())
 
-        bcc = self.port.read(4)
-        etx = self.port.read(1)
+        for attempt in range(retries):
+            self.ser.write(packet)
 
-        return {"LEN": LEN, "payload": payload, "bcc": bcc, "etx": etx}, "OK"
+            start = time.time()
+            while True:
+                b = self.ser.read(1)
 
-    def send(self, cmd_hex, data=""):
-        frame = self.build_frame(cmd_hex, data)
-        print("FRAME SENT:", frame.hex(" ").upper())
-        self.port.write(frame)
+                if not b:
+                    if time.time() - start > 2.0:
+                        raise TimeoutError("Timeout waiting for MCF response")
+                    continue
 
-        while True:
-            resp, status = self.read_response()
-            if status == "SYN":
-                time.sleep(0.1)
-                continue
-            return resp, status
+                # NAK → resend
+                if b == b'\x15':
+                    print("MCF → NAK → RESEND...")
+                    break
 
-    # ------------------------------------------------------------
-    # ⭐ NEW: C1h — MCF Status
-    # ------------------------------------------------------------
+                # SYN → wait
+                if b == b'\x16':
+                    print("MCF → SYN (processing)...")
+                    continue
 
+                # SOH → start of valid frame
+                if b == b'\x01':
+                    len_byte = self.ser.read(1)
+                    if not len_byte:
+                        raise Exception("Invalid response: missing LEN")
+
+                    LEN = len_byte[0]
+                    expected = LEN - 0x20  # payload length
+
+                    # Read: payload + BCC(4) + ETX(1)
+                    payload = self.ser.read(expected + 5)
+                    return b + len_byte + payload
+
+        raise Exception("MCF did not respond properly after retries")
+
+    # -------------------------------------------
+    # Extract ONLY DATA (skip BRK, STA, AMB, BCC, ETX)
+    # -------------------------------------------
+    def extract_data(self, frame):
+        LEN = frame[1]
+        expected = LEN - 0x20
+
+        # Data length = expected - (SEQ + CMD + BRK + STA(6) + AMB)
+        data_len = expected - (1 + 1 + 1 + 6 + 1)
+
+        data_start = 4
+        data_end = data_start + data_len
+
+        return frame[data_start:data_end].decode("utf-8", errors="replace")
+
+    # -------------------------------------------
+    # Extract STA bytes
+    # -------------------------------------------
+    def extract_sta(self, frame):
+        LEN = frame[1]
+        expected = LEN - 0x20
+
+        # locate BRK
+        data_len = expected - (1 + 1 + 1 + 6 + 1)
+        brk_pos = 4 + data_len
+        sta_start = brk_pos + 1
+        sta_end = sta_start + 6
+
+        return frame[sta_start:sta_end]
+
+    # -------------------------------------------
+    # C1h — Machine Status
+    # -------------------------------------------
     def get_mcf_status(self):
-        resp, status = self.send(0xC1, "")
+        frame = self.send_command(0xC1)
 
-        if status != "OK":
-            return None, status
+        data = self.extract_data(frame)
+        fields = data.split(",")
 
-        payload = resp["payload"]
-        data_field = payload[2:-7]  # remove SEQ, CMD, BRK, STA
-        text = data_field.decode("utf-8")
+        taxes_raw = fields[11:27]
+        taxes = [t.replace("\x04", "").replace("\x05", "").strip() for t in taxes_raw]
 
+        return {
+            "MID": fields[0],
+            "NIF": fields[1],
+            "DT": fields[2],
+            "TC": fields[3],
+            "FVC": fields[4],
+            "FRC": fields[5],
+            "DFDT": fields[6],
+            "DFT": fields[7],
+            "DFS": fields[8],
+            "DFN": fields[9],
+            "DMV": fields[10],
+            "TAX": taxes
+        }, "OK"
+
+    # -------------------------------------------
+    # C2h — Server Connection Status
+    # -------------------------------------------
+    def get_server_status(self, restart=False):
+        data = b"RESTART" if restart else b""
+
+        frame = self.send_command(0xC2, data=data)
+
+        text = self.extract_data(frame)
         parts = text.split(",")
 
-        # According to protocol: MID,NIF,DT,TC,FVC,FRC,DFDT,DFT,DFS,DFN,DMV,TAXA...TAXP
         result = {
-            "MID": parts[0],
-            "NIF": parts[1],
+            "EC": parts[0],
+            "DC": parts[1],
             "DT": parts[2],
-            "TC": parts[3],
-            "FVC": parts[4],
-            "FRC": parts[5],
-            "DFDT": parts[6],
-            "DFT": parts[7],
-            "DFS": parts[8],
-            "DFN": parts[9],
-            "DMV": parts[10],
-            "TAX": parts[11:]  # TAXA → TAXP (15 values)
+            "STA": parts[3]
         }
+        if len(parts) > 4:
+            result["ER"] = parts[4]
 
         return result, "OK"
+
+    # -------------------------------------------
+    # Shutdown
+    # -------------------------------------------
+    def close(self):
+        if self.ser and self.ser.is_open:
+            self.ser.close()
