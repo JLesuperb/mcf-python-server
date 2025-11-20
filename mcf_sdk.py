@@ -205,6 +205,58 @@ class MCFDevice:
         }, "OK"
 
     # -------------------------------------------
+    # C3h — Full Client Information (extended CTYPE)
+    # -------------------------------------------
+
+    def set_client_info(
+            self,
+            nif: str,
+            name: str,
+            address: str = "",
+            phone: str = "",
+            email: str = "",
+            rccm: str = "",
+            ctype: str = "PP"
+    ):
+        """
+        Sends complete client information to the MCF:
+        CNIF, CNOM, CADD, CTEL, CEML, CRCCM, CTYPE
+        """
+
+        # Validate allowed client types
+        allowed_types = {"PP", "PM", "PC", "PL", "AO"}
+
+        ctype = ctype.strip().upper()
+
+        if ctype not in allowed_types:
+            raise ValueError(
+                f"Invalid CTYPE '{ctype}'. Must be one of {', '.join(allowed_types)}."
+            )
+
+        csv_data = f"{nif},{name},{address},{phone},{email},{rccm},{ctype}"
+        data_bytes = csv_data.encode("utf-8")
+
+        frame = self.send_command(0xC3, data=data_bytes)
+
+        # Extract returned text (usually empty)
+        text = self.extract_data(frame)
+        text = text.replace("\x04", "").replace("\x05", "").strip()
+
+        return {
+            "message": "Client info accepted",
+            "data": text,
+            "sent": {
+                "CNIF": nif,
+                "CNOM": name,
+                "CADD": address,
+                "CTEL": phone,
+                "CEML": email,
+                "CRCCM": rccm,
+                "CTYPE": ctype
+            }
+        }, "OK"
+
+    # -------------------------------------------
     # Shutdown
     # -------------------------------------------
     def close(self):

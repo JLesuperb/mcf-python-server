@@ -5,6 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from serial import SerialException
 
 from mcf_sdk import MCFDevice
+from models import ClientInfo
 
 
 @asynccontextmanager
@@ -72,6 +73,65 @@ async def taxpayer_full_info(request: Request):
     result, ok = mcf.get_full_taxpayer_info()
     if ok != "OK":
         raise HTTPException(status_code=500, detail=f"MCF error: {ok}")
+    return result
+
+@app.post("/mc/invoice/client")
+async def set_invoice_client(info: ClientInfo, request: Request):
+    mcf: MCFDevice = request.app.state.mcf
+
+    ctype = info.ctype.strip().upper()
+    allowed_types = {"PP", "PM", "PC", "PL", "AO"}
+
+    if ctype not in allowed_types:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid CTYPE '{info.ctype}'. Must be one of {', '.join(allowed_types)}."
+        )
+
+    # -----------------------------
+    # VALIDATION RULES BY CLIENT TYPE
+    # -----------------------------
+
+    # PP = Personne Physique → name only
+    if ctype == "PP":
+        if not info.name.strip():
+            raise HTTPException(status_code=400, detail="Name is required for CTYPE = PP.")
+        # CNIF optional
+        # rccm optional
+        # address optional
+        # phone optional
+        # email optional
+
+    # PM / PC / PL = need name + nif
+    elif ctype in {"PM", "PC", "PL"}:
+        if not info.name.strip():
+            raise HTTPException(status_code=400, detail=f"Name is required for CTYPE = {ctype}.")
+        if not info.nif.strip():
+            raise HTTPException(status_code=400, detail=f"NIF is required for CTYPE = {ctype}.")
+
+    # AO = embassy/organization → name + RCCM
+    elif ctype == "AO":
+        if not info.name.strip():
+            raise HTTPException(status_code=400, detail="Name is required for CTYPE = AO.")
+        if not info.rccm.strip():
+            raise HTTPException(status_code=400, detail="RCCM is required for CTYPE = AO.")
+
+    # -----------------------------
+    # SEND COMMAND
+    # -----------------------------
+    result, ok = mcf.set_client_info(
+        nif=(info.nif or "").strip(),
+        name=info.name.strip(),
+        address=(info.address or "").strip(),
+        phone=(info.phone or "").strip(),
+        email=(info.email or "").strip(),
+        rccm=(info.rccm or "").strip(),
+        ctype=ctype
+    )
+
+    if ok != "OK":
+        raise HTTPException(status_code=500, detail=f"MCF error: {ok}")
+
     return result
 
 if __name__ == '__main__':
